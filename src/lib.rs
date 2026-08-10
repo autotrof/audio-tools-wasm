@@ -486,7 +486,7 @@ fn packet_copy_mp3(
 }
 
 fn read_ogg(input: &[u8]) -> Result<(u32, Vec<Vec<u8>>, u32, u16, Vec<OggAudioPacket>), String> {
-    let mut reader = ogg::PacketReader::new(Cursor::new(input.to_vec()));
+    let mut reader = ogg::PacketReader::new(Cursor::new(input));
     let mut packets = Vec::new();
     while let Some(packet) = reader
         .read_packet()
@@ -1040,7 +1040,7 @@ fn decode(input: &[u8]) -> Result<Pcm, String> {
     if input.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
         hint.with_extension("webm");
     }
-    let source = MediaSourceStream::new(Box::new(Cursor::new(input.to_vec())), Default::default());
+    let source = MediaSourceStream::new(Box::new(Cursor::new(input)), Default::default());
     let mut format = symphonia::default::get_probe()
         .probe(
             &hint,
@@ -1112,7 +1112,7 @@ fn decode(input: &[u8]) -> Result<Pcm, String> {
 }
 
 fn decode_flac_pcm(input: &[u8]) -> Result<Pcm, String> {
-    let mut reader = claxon::FlacReader::new(Cursor::new(input.to_vec()))
+    let mut reader = claxon::FlacReader::new(Cursor::new(input))
         .map_err(|e| format!("FLAC decode failed: {e}"))?;
     let info = reader.streaminfo();
     let scale = 2f32.powi(info.bits_per_sample as i32 - 1);
@@ -1443,6 +1443,40 @@ pub fn process_audio(
         ));
     }
     Ok(result.into())
+}
+
+/// Collects browser stream chunks in WASM memory and runs the existing
+/// operation when the stream is finished. This is the transport-level stream
+/// API; codec-level incremental decoding/encoding is a separate step.
+#[wasm_bindgen]
+pub struct AudioStreamProcessor {
+    input: Vec<u8>,
+    operation: String,
+    options_json: String,
+}
+
+#[wasm_bindgen]
+impl AudioStreamProcessor {
+    #[wasm_bindgen(constructor)]
+    pub fn new(operation: String, options_json: String) -> Self {
+        Self {
+            input: Vec::new(),
+            operation,
+            options_json,
+        }
+    }
+
+    pub fn push(&mut self, chunk: &[u8]) -> Result<(), JsValue> {
+        self.input
+            .try_reserve(chunk.len())
+            .map_err(|_| error("audio stream is too large for available WASM memory"))?;
+        self.input.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<JsValue, JsValue> {
+        process_audio(&self.input, &self.operation, &self.options_json)
+    }
 }
 
 #[cfg(test)]

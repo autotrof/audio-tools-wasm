@@ -50,6 +50,55 @@ async function run(input, operation, options) {
   return result;
 }
 
+function isReadableStream(value) {
+  return typeof ReadableStream !== "undefined" && value instanceof ReadableStream;
+}
+
+function outputStream(bytes) {
+  const chunkSize = 1024 * 1024;
+  return new ReadableStream({
+    start(controller) {
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        controller.enqueue(bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length)));
+      }
+      controller.close();
+    },
+  });
+}
+
+async function runStream(input, operation, options) {
+  await ready;
+  if (!isReadableStream(input)) {
+    throw new TypeError(`${operation}Stream requires a browser ReadableStream<Uint8Array>`);
+  }
+
+  const actualOptions = options ?? {};
+  if (actualOptions.outputType === "base64" || actualOptions.output_type === "base64") {
+    throw new TypeError(`${operation}Stream only supports outputType: bytes`);
+  }
+  const processor = new wasm.AudioStreamProcessor(operation, optionsJson(actualOptions));
+  const reader = input.getReader();
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) {
+        throw new TypeError(`${operation}Stream input chunks must be Uint8Array`);
+      }
+      processor.push(value);
+    }
+  } catch (cause) {
+    processor.free();
+    throw cause;
+  } finally {
+    reader.releaseLock();
+  }
+
+  const result = processor.finish();
+  if (Array.isArray(result)) return result.map(outputStream);
+  return outputStream(result);
+}
+
 export const split = (input, options) => run(input, "split", options);
 export const merge = (input, options) => run(input, "merge", options);
 export const trim = (input, options) => run(input, "trim", options);
@@ -62,5 +111,22 @@ export const removeSilence = (input, options) => run(input, "removeSilence", opt
 export const extractAudio = (input, options) => run(input, "extractAudio", options);
 export const convert = (input, options) => run(input, "convert", options);
 
+export const splitStream = (input, options) => runStream(input, "split", options);
+export const mergeStream = (input, options) => runStream(input, "merge", options);
+export const trimStream = (input, options) => runStream(input, "trim", options);
+export const compressStream = (input, options) => runStream(input, "compress", options);
+export const setVolumeStream = (input, options) => runStream(input, "setVolume", options);
+export const fadeInStream = (input, options) => runStream(input, "fadeIn", options);
+export const fadeOutStream = (input, options) => runStream(input, "fadeOut", options);
+export const setBitrateStream = (input, options) => runStream(input, "setBitrate", options);
+export const removeSilenceStream = (input, options) => runStream(input, "removeSilence", options);
+export const extractAudioStream = (input, options) => runStream(input, "extractAudio", options);
+export const convertStream = (input, options) => runStream(input, "convert", options);
+
 export { base64ToBytes, bytesToBase64 };
-export const api = { split, merge, trim, compress, setVolume, fadeIn, fadeOut, setBitrate, removeSilence, extractAudio, convert };
+export const api = {
+  split, merge, trim, compress, setVolume, fadeIn, fadeOut, setBitrate,
+  removeSilence, extractAudio, convert, splitStream, mergeStream, trimStream,
+  compressStream, setVolumeStream, fadeInStream, fadeOutStream, setBitrateStream,
+  removeSilenceStream, extractAudioStream, convertStream,
+};

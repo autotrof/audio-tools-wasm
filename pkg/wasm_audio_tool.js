@@ -1,6 +1,61 @@
 /* @ts-self-types="./wasm_audio_tool.d.ts" */
 
 /**
+ * Collects browser stream chunks in WASM memory and runs the existing
+ * operation when the stream is finished. This is the transport-level stream
+ * API; codec-level incremental decoding/encoding is a separate step.
+ */
+export class AudioStreamProcessor {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        AudioStreamProcessorFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_audiostreamprocessor_free(ptr, 0);
+    }
+    /**
+     * @returns {any}
+     */
+    finish() {
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.audiostreamprocessor_finish(ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * @param {string} operation
+     * @param {string} options_json
+     */
+    constructor(operation, options_json) {
+        const ptr0 = passStringToWasm0(operation, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.audiostreamprocessor_new(ptr0, len0, ptr1, len1);
+        this.__wbg_ptr = ret;
+        AudioStreamProcessorFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {Uint8Array} chunk
+     */
+    push(chunk) {
+        const ptr0 = passArray8ToWasm0(chunk, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.audiostreamprocessor_push(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+}
+if (Symbol.dispose) AudioStreamProcessor.prototype[Symbol.dispose] = AudioStreamProcessor.prototype.free;
+
+/**
  * @enum {0 | 1}
  */
 export const ProcessingMode = Object.freeze({
@@ -116,6 +171,10 @@ function __wbg_get_imports() {
         "./wasm_audio_tool_bg.js": import0,
     };
 }
+
+const AudioStreamProcessorFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_audiostreamprocessor_free(ptr, 1));
 
 function getArrayU8FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
