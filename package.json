@@ -1,0 +1,1 @@
+{"name":"wasm-audio-tool","type":"module","private":true,"scripts":{"build:wasm":"bash scripts/build-wasm.sh"}}
