@@ -1194,33 +1194,69 @@ fn encode_mp3(pcm: &Pcm, bitrate: u32) -> Result<Vec<u8>, String> {
 }
 
 fn encode_ogg(pcm: &Pcm, bitrate: u32) -> Result<Vec<u8>, String> {
+    // The bundled Vorbis setup profile is stereo-only. Encode mono input as
+    // dual-mono instead of emitting a mono identification header with stereo
+    // coupling metadata, which produces an invalid Vorbis setup section.
+    let encode_pcm = if pcm.channels == 1 {
+        let samples = pcm
+            .samples
+            .iter()
+            .flat_map(|sample| [*sample, *sample])
+            .collect();
+        Pcm {
+            samples,
+            sample_rate: pcm.sample_rate,
+            channels: 2,
+        }
+    } else if pcm.channels == 2 {
+        pcm.clone()
+    } else {
+        return Err("OGG/Vorbis output supports mono or stereo audio".into());
+    };
     let mut encoder = rusty_vorbis::VorbisEncoder::new(rusty_vorbis::VorbisEncoderConfig {
         bitrate_bps: (bitrate.max(1) * 1000) as i32,
         quality: rusty_vorbis::quality01_from_vorbis_q(4.0),
     });
     encoder
-        .push_pcm_f32(&pcm.samples, pcm.channels, pcm.sample_rate)
+        .push_pcm_f32(
+            &encode_pcm.samples,
+            encode_pcm.channels,
+            encode_pcm.sample_rate,
+        )
         .map_err(|e| e.to_string())?;
     encoder.finish();
     let mut out = Cursor::new(Vec::new());
     let mut writer = ogg::PacketWriter::new(&mut out);
     let serial = 1u32;
+    let mut pending = None;
     loop {
         match encoder.next_packet() {
             Ok(packet) => {
-                let end = if packet.duration == 0 {
-                    ogg::PacketWriteEndInfo::EndPage
-                } else {
-                    ogg::PacketWriteEndInfo::NormalPacket
-                };
-                writer
-                    .write_packet(packet.data, serial, end, packet.pts.max(0) as u64)
-                    .map_err(|e| e.to_string())?;
+                if let Some(previous) = pending.replace(packet) {
+                    let end = if previous.duration == 0 {
+                        ogg::PacketWriteEndInfo::EndPage
+                    } else {
+                        ogg::PacketWriteEndInfo::NormalPacket
+                    };
+                    writer
+                        .write_packet(previous.data, serial, end, previous.pts.max(0) as u64)
+                        .map_err(|e| e.to_string())?;
+                }
             }
             Err(rusty_vorbis::Error::Eof) => break,
             Err(rusty_vorbis::Error::Again) => continue,
             Err(e) => return Err(e.to_string()),
         }
+    }
+    if let Some(last) = pending {
+        writer
+            .write_packet(
+                last.data,
+                serial,
+                ogg::PacketWriteEndInfo::EndStream,
+                last.pts.max(0) as u64,
+            )
+            .map_err(|e| e.to_string())?;
     }
     Ok(out.into_inner())
 }
@@ -1373,9 +1409,8 @@ pub fn process_audio(
     let detected = detected_format(input);
     let format = if let Some(format) = options.format.as_deref() {
         format
-    } else if packet_operation {
-        detected
-            .ok_or_else(|| error("packet operations require WAV, MP3, OGG/Vorbis, or FLAC input"))?
+    } else if packet_operation && detected.is_some() {
+        detected.expect("detected format was checked")
     } else {
         "wav"
     };
@@ -1395,22 +1430,27 @@ pub fn process_audio(
         return Err(error("compress and setBitrate require targetBitrateKbps"));
     }
     if packet_operation {
-        let outputs =
-            packet_copy(input, operation, &options, &format.to_ascii_lowercase()).map_err(error)?;
-        if operation == "split" {
-            let result = Array::new();
-            for bytes in outputs {
-                result.push(&output_value(bytes, options.output_type.as_deref()));
+        // Packet-copy is lossless and fast when the input container and
+        // requested output are compatible. For other valid audio/video
+        // inputs, continue through the accurate PCM path below so trim,
+        // split, and merge also work for decoded formats such as AAC, 24-bit
+        // WAV, MP4, and WebM.
+        if let Ok(outputs) = packet_copy(input, operation, &options, &format.to_ascii_lowercase()) {
+            if operation == "split" {
+                let result = Array::new();
+                for bytes in outputs {
+                    result.push(&output_value(bytes, options.output_type.as_deref()));
+                }
+                return Ok(result.into());
             }
-            return Ok(result.into());
+            return Ok(output_value(
+                outputs
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| error("packet operation produced no output"))?,
+                options.output_type.as_deref(),
+            ));
         }
-        return Ok(output_value(
-            outputs
-                .into_iter()
-                .next()
-                .ok_or_else(|| error("packet operation produced no output"))?,
-            options.output_type.as_deref(),
-        ));
     }
     let mut pcm = decode(input).map_err(error)?;
     if operation == "merge" {
@@ -1515,5 +1555,19 @@ mod tests {
             "packet parser failed: {:?}",
             read_flac(&bytes).err()
         );
+    }
+
+    #[test]
+    fn mono_ogg_encoder_output_is_decodable() {
+        let pcm = Pcm {
+            samples: (0..4410).map(|i| (i as f32 / 12.0).sin() * 0.3).collect(),
+            sample_rate: 44100,
+            channels: 1,
+        };
+        let bytes = encode_ogg(&pcm, 128).unwrap();
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded.channels, 2);
+        assert_eq!(decoded.sample_rate, pcm.sample_rate);
+        assert!(!decoded.samples.is_empty());
     }
 }
